@@ -29,6 +29,38 @@ jobs:
       - run: pnpm lint
       - run: pnpm build   # next build já faz o type-check do projeto
 
+  deploy-dev:
+    name: Deploy to Vercel dev
+    needs: validate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vercel-dev
+      cancel-in-progress: true   # staging é latest-wins
+    environment:
+      name: dev
+    env:
+      # Identificadores públicos do projeto — não são segredo.
+      VERCEL_ORG_ID: team_o73XA8mbMueu8XpxlqFQVnnr
+      VERCEL_PROJECT_ID: prj_hlEeIYBvAXCHmVBtHTl4B60h5TLx
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Deploy commit to dev environment
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          # Build remoto na Vercel a partir do commit checkoutado — sem corrida de ref.
+          npx --yes vercel@54 deploy \
+            --target=dev \
+            --yes \
+            --token="$VERCEL_TOKEN" \
+            | tee dev-url.txt
+          echo "### 🧪 dev atualizado — \`${GITHUB_SHA:0:8}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "$(cat dev-url.txt)" >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Release
     if: github.event_name == 'push'
