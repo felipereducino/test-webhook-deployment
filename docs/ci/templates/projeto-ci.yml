@@ -1,0 +1,55 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  <PROJETO> — .github/workflows/ci.yml
+#
+#  Stub. Toda a lógica vive em acme/ci-workflows. Aqui só mudam os 3 inputs
+#  do bloco `with:` — os placeholders XXXX abaixo. Ver implementacao.md §B.1.
+# ─────────────────────────────────────────────────────────────────────────────
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag, branch ou SHA a deployar em produção (vazio = topo da branch escolhida)'
+        required: false
+        type: string
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pipeline:
+    uses: acme/ci-workflows/.github/workflows/vercel-release.yml@v1
+    # Teto de permissão do workflow chamado. Um workflow chamado só consegue
+    # RESTRINGIR o que o caller concedeu, nunca elevar — sem estes três writes
+    # o release-please falha ao abrir o Release PR e ao criar a tag.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    with:
+      vercel-project-id: prj_XXXXXXXXXXXX
+      vercel-org-id: team_XXXXXXXXXXXX
+      production-url: https://loja.acme.com
+      # Vazio em push/PR; preenchido no workflow_dispatch.
+      ref: ${{ inputs.ref }}
+    # ── FALLBACK (ver implementacao.md §7) ──────────────────────────────────
+    # Só descomente junto com o bloco `secrets:` do workflow central, e apenas
+    # se o environment secret do projeto não resolver lá dentro.
+    #
+    # Atenção ao custo: um job com `uses:` NÃO aceita `environment:`, então o
+    # `${{ secrets.VERCEL_TOKEN }}` abaixo é lido no escopo do caller — ou seja,
+    # o token precisa existir como secret de REPOSITÓRIO (ou de org), não só do
+    # environment. O gate de aprovação continua valendo (quem pausa é o
+    # `environment:` do job chamado), mas o token deixa de estar protegido por
+    # ele. `secrets: inherit` também não resolve: inherit transporta secrets de
+    # repositório/org, nunca environment secrets.
+    #
+    # secrets:
+    #   VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+    # ────────────────────────────────────────────────────────────────────────
