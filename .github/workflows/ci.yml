@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag, branch ou SHA a deployar em produção (vazio = topo da branch escolhida)'
+        required: false
+        type: string
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,6 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Vazio em push/PR → checkout usa o ref do evento.
+          ref: ${{ inputs.ref }}
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -100,15 +108,41 @@ jobs:
     environment:
       name: Production
       url: https://test-webhook-deployment.vercel.app
+    env:
+      # Identificadores públicos do projeto — não são segredo.
+      VERCEL_ORG_ID: team_o73XA8mbMueu8XpxlqFQVnnr
+      VERCEL_PROJECT_ID: prj_hlEeIYBvAXCHmVBtHTl4B60h5TLx
     steps:
-      - name: Trigger Vercel deploy hook
+      - uses: actions/checkout@v7
+        with:
+          # Release → o SHA exato em que a tag foi criada.
+          # Dispatch → o ref informado; vazio cai no topo da branch escolhida.
+          ref: ${{ needs.release.outputs.sha || inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Deploy commit to production
         env:
-          HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          MANUAL_REF: ${{ inputs.ref }}
         run: |
-          TAG="${{ needs.release.outputs.tag || 'manual re-deploy' }}"
-          echo "Disparando produção para: $TAG"
-          curl --fail-with-body -sS -X POST "$HOOK_URL" | tee hook.json
-          echo "### 🚀 Produção disparada — \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
-          echo '```json' >> "$GITHUB_STEP_SUMMARY"
-          cat hook.json >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::secret VERCEL_TOKEN ausente no environment 'Production' (Settings → Environments → Production → Add secret)"
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
+          LABEL="${RELEASE_TAG:-${MANUAL_REF:-$GITHUB_REF_NAME}}"
+          echo "Deployando $LABEL ($SHA)"
+          # Build remoto na Vercel a partir do commit checkoutado — deploy exato, sem corrida de ref.
+          npx --yes vercel@54 deploy \
+            --prod \
+            --yes \
+            --token="$VERCEL_TOKEN" \
+            | tee prod-url.txt
+          {
+            echo "### 🚀 Produção — \`$LABEL\`"
+            echo ""
+            echo "- commit: \`$SHA\`"
+            echo "- deployment: $(cat prod-url.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
