@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/felipereducino/test-webhook-deployment/compare/v0.2.0...v0.2.1) (2026-07-27)
+
+
+### Hotfixes
+
+* fixing readme file ([bee4981](https://github.com/felipereducino/test-webhook-deployment/commit/bee498171a8ec2b7df05020780c98b481122fe85))
+
+
+### Miscellaneous Chores
+
+* adding new ci workflow ([698eb99](https://github.com/felipereducino/test-webhook-deployment/commit/698eb999ecd8492046d2f71489c448c7277ab2a8))
+* improving ci release please ([3c0eefa](https://github.com/felipereducino/test-webhook-deployment/commit/3c0eefa6d4ecde7ebfa4360c6e17c941751c1943))
+
 ## [0.2.0](https://github.com/felipereducino/test-webhook-deployment/compare/v0.1.1...v0.2.0) (2026-07-27)
 
 
