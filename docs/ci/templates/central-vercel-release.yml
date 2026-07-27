@@ -1,0 +1,197 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  acme/ci-workflows — .github/workflows/vercel-release.yml
+#
+#  Reusable workflow: valida, deploya em dev, versiona com release-please e
+#  promove a produção sob aprovação humana.
+#
+#  Este arquivo NÃO roda sozinho: `on: workflow_call` só é acionado por outro
+#  workflow (o stub `projeto-ci.yml` de cada projeto).
+#
+#  Contrato com o caller:
+#    - o caller declara, no job que chama, as permissões de escrita que o
+#      release-please precisa (ver projeto-ci.yml). Um workflow chamado NÃO
+#      consegue elevar o GITHUB_TOKEN acima do que o caller concedeu.
+#    - o caller NÃO passa secrets: o VERCEL_TOKEN vem do environment do repo
+#      do projeto, resolvido pelo `environment:` declarado nos jobs de deploy.
+#      Ver docs/ci/implementacao.md §7 (validação obrigatória no piloto) e o
+#      bloco `secrets:` comentado abaixo, que é o fallback.
+# ─────────────────────────────────────────────────────────────────────────────
+name: Vercel release pipeline
+
+on:
+  workflow_call:
+    inputs:
+      vercel-project-id:
+        description: 'ID do projeto na Vercel (prj_...). Público, não é segredo.'
+        required: true
+        type: string
+      vercel-org-id:
+        description: 'ID do team na Vercel (team_...). Público, não é segredo.'
+        required: true
+        type: string
+      production-url:
+        description: 'URL que o GitHub mostra no environment Production.'
+        required: true
+        type: string
+      node-version:
+        description: 'Versão do Node usada no lint/build.'
+        required: false
+        type: string
+        default: '24'
+      ref:
+        description: >-
+          Tag, branch ou SHA a deployar em produção. O caller repassa o
+          inputs.ref do próprio workflow_dispatch. Vazio = ref do evento.
+        required: false
+        type: string
+        default: ''
+    # ── FALLBACK (ver implementacao.md §7) ──────────────────────────────────
+    # Só descomente se, no projeto piloto, o environment secret do repo do
+    # projeto NÃO resolver dentro deste workflow. Aí o caller passa o token
+    # explicitamente e o `environment:` dos jobs continua valendo pelo gate.
+    #
+    # secrets:
+    #   VERCEL_TOKEN:
+    #     description: 'Token da Vercel com escopo do team.'
+    #     required: true
+    # ────────────────────────────────────────────────────────────────────────
+
+# Default para todos os jobs. O job `release` eleva para write no nível dele —
+# dentro do teto que o caller concedeu.
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Vazio em push/PR → checkout usa o ref do evento.
+          ref: ${{ inputs.ref }}
+      - uses: pnpm/action-setup@v6
+        # Sem input `version`: lê o campo packageManager do package.json.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build   # next build já faz o type-check do projeto
+
+  deploy-dev:
+    name: Deploy to Vercel dev
+    needs: validate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vercel-dev
+      cancel-in-progress: true   # staging é latest-wins
+    environment:
+      name: dev
+    env:
+      # Identificadores públicos do projeto — não são segredo.
+      VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+      VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Deploy commit to dev environment
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::secret VERCEL_TOKEN ausente no environment 'dev' (Settings → Environments → dev → Add secret)"
+            exit 1
+          fi
+          # Build remoto na Vercel a partir do commit checkoutado — sem corrida de ref.
+          npx --yes vercel@54 deploy \
+            --target=dev \
+            --yes \
+            --token="$VERCEL_TOKEN" \
+            | tee dev-url.txt
+          echo "### 🧪 dev atualizado — \`${GITHUB_SHA:0:8}\`" >> "$GITHUB_STEP_SUMMARY"
+          cat dev-url.txt >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Release
+    needs: validate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # criar tag + commit do CHANGELOG
+      pull-requests: write   # abrir/atualizar o Release PR
+      issues: write          # aplicar labels no Release PR
+    outputs:
+      released: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          # Caminhos resolvidos no repo do projeto (o caller), via API.
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  deploy-production:
+    name: Deploy to Vercel Production
+    needs: [validate, release]
+    # `always()` porque `release` é skipado no workflow_dispatch; sem ele o job
+    # herdaria o skip. As condições seguintes reconstroem o gate explicitamente.
+    if: >-
+      always()
+      && needs.validate.result == 'success'
+      && (needs.release.outputs.released == 'true'
+          || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vercel-production
+      cancel-in-progress: false   # nunca cancelar um deploy de produção em voo
+    environment:
+      # ⚠️ 'Production' com P maiúsculo: é o environment que a integração da
+      # Vercel cria. 'production' minúsculo seria um segundo environment, sem
+      # reviewers e sem o secret. Ver armadilhas.md #7.
+      name: Production
+      url: ${{ inputs.production-url }}
+    env:
+      # Identificadores públicos do projeto — não são segredo.
+      VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+      VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Release  → o SHA exato em que a tag foi criada.
+          # Dispatch → o ref informado; vazio cai no ref do evento.
+          ref: ${{ needs.release.outputs.sha || inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Deploy commit to production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          MANUAL_REF: ${{ inputs.ref }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::secret VERCEL_TOKEN ausente no environment 'Production' (Settings → Environments → Production → Add secret)"
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
+          LABEL="${RELEASE_TAG:-${MANUAL_REF:-$GITHUB_REF_NAME}}"
+          echo "Deployando $LABEL ($SHA)"
+          # Build remoto na Vercel a partir do commit checkoutado — deploy exato, sem corrida de ref.
+          npx --yes vercel@54 deploy \
+            --prod \
+            --yes \
+            --token="$VERCEL_TOKEN" \
+            | tee prod-url.txt
+          {
+            echo "### 🚀 Produção — \`$LABEL\`"
+            echo ""
+            echo "- commit: \`$SHA\`"
+            echo "- deployment: $(cat prod-url.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
