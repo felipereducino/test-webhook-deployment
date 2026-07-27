@@ -52,6 +52,10 @@ jobs:
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::secret VERCEL_TOKEN ausente no environment 'dev' (Settings → Environments → dev → Add secret)"
+            exit 1
+          fi
           # Build remoto na Vercel a partir do commit checkoutado — sem corrida de ref.
           npx --yes vercel@54 deploy \
             --target=dev \
