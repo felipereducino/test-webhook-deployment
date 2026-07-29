@@ -1,5 +1,9 @@
 # Pipeline de CI/CD — versionamento, dev e produção separados
 
+[![CI/CD do frontend — visão total: PR → main, push main → dev, release → produção, quem deploya e as duas rotas de hotfix](./fluxo-frontend.svg)](./fluxo-frontend.svg)
+
+<sub>As três colunas do topo são os três controles da tabela abaixo; os dois painéis inferiores respondem **quem deploya** e **como sai um hotfix**. Clique para abrir em tamanho real.</sub>
+
 Documentação de um pipeline que separa **três controles** que normalmente vêm
 grudados:
 
@@ -43,6 +47,7 @@ Do segundo projeto em diante: `setup-ci.sh` + testes 4–6 do §6.
 ```
 docs/ci/
 ├── README.md                          ← você está aqui
+├── fluxo-frontend.svg                 o diagrama do topo — visão total do pipeline
 ├── implementacao.md                   DOC 1 — instalar em um projeto novo
 ├── tutorial-devs.md                   DOC 2 — como trabalhar no dia a dia
 ├── armadilhas.md                      DOC 3 — sintoma → causa → correção
