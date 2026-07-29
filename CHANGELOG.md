@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/felipereducino/test-webhook-deployment/compare/v0.3.0...v0.4.0) (2026-07-29)
+
+
+### Features
+
+* adiciona tom 'warning' ao Badge ([7f67977](https://github.com/felipereducino/test-webhook-deployment/commit/7f679778bab1d808ef22a8f7090484d126907526))
+* exporta os tipos BadgeTone e BadgeProps ([54a693b](https://github.com/felipereducino/test-webhook-deployment/commit/54a693b8a260c2e23673423c9333777414307f78))
+
 ## [0.3.0](https://github.com/felipereducino/test-webhook-deployment/compare/v0.2.1...v0.3.0) (2026-07-29)
 
 
