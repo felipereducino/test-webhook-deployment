@@ -37,6 +37,21 @@ jobs:
       - run: pnpm lint
       - run: pnpm build   # next build já faz o type-check do projeto
 
+  # Sob rebase, CADA commit do PR chega inteiro na main e é lido pelo
+  # release-please — então cada um precisa ser Conventional Commit. Job
+  # independente de propósito: não entra no `needs` de ninguém e NÃO é status
+  # check obrigatório (PRs do GITHUB_TOKEN não disparam workflows, e o Release PR
+  # ficaria immergeável — ver armadilhas.md #9). Quem trava é o reviewer.
+  commits:
+    name: Conventional Commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # commitlint precisa do histórico para o range do PR
+      - uses: wagoid/commitlint-github-action@v6
+
   deploy-dev:
     name: Deploy to Vercel dev
     needs: validate

@@ -30,7 +30,7 @@ Stack alvo: **Node/Next + pnpm**, GitHub Actions e Vercel.
 1. [DOC 1 §0–§2](./implementacao.md#0-pré-requisitos) — pré-requisitos, arquitetura e as razões de desenho.
 2. [DOC 1 §3](./implementacao.md#3-parte-a--repo-central-uma-vez-por-org) — o repo central. **Uma vez por org**, não por projeto.
 3. [DOC 1 §5](./implementacao.md#5-parte-c--o-script-setup-cish) — rode o `setup-ci.sh --dry-run`, depois de verdade.
-4. [DOC 1 §6](./implementacao.md#6-parte-d--verificação-de-aceite) — os 7 testes de aceite.
+4. [DOC 1 §6](./implementacao.md#6-parte-d--verificação-de-aceite) — os testes de aceite (0 a 8).
 5. [DOC 1 §7](./implementacao.md#7-️-validação-obrigatória-no-projeto-piloto) — ⚠️ **a validação que não pode ser pulada no projeto piloto.**
 6. Mande o [DOC 2](./tutorial-devs.md) para o time.
 
@@ -51,6 +51,7 @@ docs/ci/
 │   ├── projeto-ci.yml                 stub do caller (~25 linhas efetivas)
 │   ├── vercel.json
 │   ├── release-please-config.json
+│   ├── commitlint.config.mjs          os 12 tipos, validados por commit no PR
 │   └── release-please-manifest.json
 └── scripts/
     └── setup-ci.sh                    bootstrap idempotente (gh + vercel CLI)
@@ -72,6 +73,7 @@ de uma linha, para quem precisa avaliar antes de ler.
 | **Reusable workflow central** (`workflow_call`), não copy-paste | corrigir um bug do pipeline = 1 PR, não 10 |
 | **CLI da Vercel**, não Deploy Hook | Deploy Hook não tem target, sempre builda o topo da branch, e a URL é um gatilho de produção não autenticado ([§2](./implementacao.md#2-por-que-cli-e-não-deploy-hook)) |
 | **Uma única branch permanente** (`main`) | o que separa ambientes é a *tag*, não a *branch* |
+| **Rebase-only + commitlint por commit** | o release-please lê a mensagem de cada commit, nunca o título do PR; merge commit duplicaria cada entrada do CHANGELOG ([#17](./armadilhas.md#17-o-changelog-tem-a-mesma-mudança-duas-vezes)) |
 | **`prevent_self_review: true`** no environment `Production` | sem isso, quem mergeia o Release PR aprova o próprio deploy e o gate é decorativo |
 | **Token da Vercel em environment secret**, não em secret de repositório | tokens da Vercel são team-wide; o escopo que a Vercel não dá, o GitHub dá ([#11](./armadilhas.md#11-não-consigo-limitar-o-token-da-vercel-a-um-projeto)) |
 | **Sem status check obrigatório na `main`** | PRs do `GITHUB_TOKEN` não disparam workflows → o Release PR ficaria immergeável ([#9](./armadilhas.md#9-o-release-pr-ficou-immergeável)) |
@@ -110,7 +112,7 @@ caller/central — mais **uma** mudança deliberada: `echo "$(cat dev-url.txt)"`
 virou `cat dev-url.txt` no step summary do `dev` (equivalente, e o original é um
 uso inútil de `echo` que não vale propagar para 10 repositórios).
 
-**Duas ressalvas honestas:**
+**Três ressalvas honestas:**
 
 1. A validação rodou com o workflow **monolítico**, dentro do próprio projeto. A
    decomposição em caller + reusable workflow é a única parte deste material que
@@ -121,3 +123,20 @@ uso inútil de `echo` que não vale propagar para 10 repositórios).
    que pode falhar **no sentido inseguro** — deploy de produção sem aprovação, com
    o run verde. Teste-o explicitamente no piloto; não confie na documentação do
    GitHub, que é ambígua nesse ponto.
+3. **A configuração rebase-only nunca foi exercitada.** É a ressalva mais
+   importante desta lista. As três releases (`v0.1.1` → `v0.2.0` → `v0.2.1`)
+   saíram sob **merge commit e squash** — a `v0.1.1` inclusive tem a tag em um
+   merge commit (`bf88338`, dois pais). Nenhuma release foi produzida com
+   `gh pr merge --rebase`.
+
+   O que sustenta a decisão é o **código-fonte do release-please** e a API do
+   GitHub, não execução observada: `mergeCommitsGraphQL` percorre o histórico
+   commit a commit e usa `graphCommit.message`; o guard
+   `mergeCommitCount[oid] === 1` em `src/github.ts` existe justamente para PRs
+   rebase-merged; e a tag do Release PR sai de `pull.merge_commit_sha`, que sob
+   rebase é o commit para o qual a base foi atualizada.
+
+   O ponto que precisa de confirmação empírica é o
+   [Teste 5](./implementacao.md#teste-5--merge-do-release-pr-cria-a-tag-e-o-job-de-produção-pausa):
+   o Release PR mergeado com rebase gerando a tag no commit certo. Rode-o no
+   piloto antes de replicar.
