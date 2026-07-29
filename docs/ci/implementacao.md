@@ -75,7 +75,7 @@ gate de produção — o pipeline inteiro depende disso.
 ```mermaid
 flowchart TD
     A[branch de feature] -->|PR| B[Preview automático da Vercel<br/>QA do PR]
-    B -->|squash merge| C[main]
+    B -->|rebase merge| C[main]
     C --> D["validate<br/>lint + build"]
     D --> E["deploy-dev<br/>vercel --target=dev<br/>automático, sem gate"]
     D --> F["release<br/>release-please abre/atualiza<br/>chore(main): release X.Y.Z"]
@@ -91,7 +91,7 @@ flowchart TD
 ```
 branch de feature ──PR──▶ Preview automático da Vercel (QA do PR)
                      │
-                     └── merge (squash) ──▶ main ──▶ [validate] lint + build
+                     └── merge (rebase) ──▶ main ──▶ [validate] lint + build
                                                         │
                                         ┌───────────────┴───────────────┐
                                         │                               │
@@ -132,11 +132,12 @@ Consequências de projeto:
 - **A `main` é sempre publicável.** É isso que torna o hotfix trivial — veja
   [tutorial-devs.md §5](./tutorial-devs.md#5-hotfix--o-jeito-certo-e-o-jeito-que-quebra).
 
-### Os quatro jobs
+### Os cinco jobs
 
 | Job | Roda quando | Gate | O que faz |
 |---|---|---|---|
 | `validate` | PR, push na `main`, dispatch | — | `pnpm lint` + `pnpm build` |
+| `commits` | só PR | — | valida cada commit do PR como Conventional Commit |
 | `deploy-dev` | só push na `main` | environment `dev`, sem proteção | `vercel deploy --target=dev` |
 | `release` | só push na `main` | — | abre/atualiza o Release PR; ao mergear, cria a tag |
 | `deploy-production` | quando nasce uma release **ou** dispatch manual | environment `Production`, required reviewer | `vercel deploy --prod` no SHA da tag |
@@ -288,7 +289,7 @@ gh api -X POST repos/acme/ci-workflows/rulesets --input - <<'JSON'
         "require_code_owner_review": true,
         "require_last_push_approval": true,
         "required_review_thread_resolution": false,
-        "allowed_merge_methods": ["squash"]
+        "allowed_merge_methods": ["rebase"]
     } }
   ]
 }
@@ -315,13 +316,14 @@ Tudo nesta seção está automatizado no [`setup-ci.sh`](#5-parte-c--o-script-se
 Leia mesmo assim: o script imprime pendências que só você pode resolver, e
 quando algo falhar você vai precisar saber o que ele tentou fazer.
 
-### B.1 Cinco arquivos no repositório
+### B.1 Seis arquivos no repositório
 
 | Arquivo | Papel | Atenção |
 |---|---|---|
 | `.github/workflows/ci.yml` | stub que chama o workflow central | só os 3 inputs mudam entre projetos |
 | `vercel.json` | `git.deploymentEnabled: { main: false }` | desliga o build por commit **sem** desligar a CLI |
 | `release-please-config.json` | `release-type: node`, `include-component-in-tag: false`, 12 `changelog-sections` | copie inteiro — cada campo tem motivo, ver [DOC 3](./armadilhas.md) |
+| `commitlint.config.mjs` | os mesmos 12 tipos, validados por commit no PR | **tem que ficar sincronizado** com o `changelog-sections` |
 | `.release-please-manifest.json` | versão atual do projeto | **tem que bater** com `package.json` → `version` |
 | `package.json` | campo `packageManager: "pnpm@X.Y.Z"` | `pnpm/action-setup` sem input `version` lê daqui |
 
@@ -361,6 +363,48 @@ workflow central não consegue abrir o Release PR nem criar a tag.
 Sem isso, cada push na `main` gera um deploy de produção pela integração Git da
 Vercel — exatamente o que o pipeline existe para impedir. Note que a chave é
 `git.deploymentEnabled`, **não** `github.enabled` (ver [DOC 3 #5](./armadilhas.md#5-githubenabled-false-mata-deploy-hooks-e-não-era-o-que-você-queria)).
+
+**`commitlint.config.mjs`** — [`templates/commitlint.config.mjs`](./templates/commitlint.config.mjs):
+
+```js
+export default {
+  extends: ['@commitlint/config-conventional'],
+  rules: {
+    'type-enum': [2, 'always', [
+      'feat', 'fix', 'hotfix', 'chore', 'perf', 'revert',
+      'docs', 'style', 'refactor', 'test', 'build', 'ci',
+    ]],
+  },
+};
+```
+
+⚠️ **Este `type-enum` e o `changelog-sections` são duas listas que precisam
+permanecer sincronizadas.** Mexeu em uma, mexa na outra. Um tipo que passa no
+commitlint mas está ausente do `changelog-sections` é **descartado** pelo
+`filterCommits` antes do cálculo de versão — o commit entra na `main` com o
+check verde e simplesmente não existe para o release-please
+([DOC 3 #3](./armadilhas.md#3-commits-hotfix-são-ignorados-pelo-release-please)).
+O `hotfix` é o caso concreto: ele **não** existe no
+`@commitlint/config-conventional`, e é por isso que o enum é declarado por
+extenso em vez de herdado.
+
+```bash
+# devem imprimir a mesma lista
+jq -r '.["changelog-sections"][].type' release-please-config.json | sort
+node -e "import('./commitlint.config.mjs').then(m=>console.log(m.default.rules['type-enum'][2].join('\n')))" | sort
+```
+
+**Por que o arquivo mora em cada projeto e não no repo central.** O
+`actions/checkout` dentro de um reusable workflow traz o repositório do
+**caller**, então é o `commitlint.config.mjs` do projeto que o job lê. A lógica
+do pipeline continua centralizada (1 PR, não 10); só a lista de tipos é
+replicada — e ela já era, junto com o `release-please-config.json`. O
+`setup-ci.sh` copia os dois.
+
+**Não adicione `@commitlint/*` como devDependency.** A action
+`wagoid/commitlint-github-action` roda em container Docker e já traz o
+commitlint e o `config-conventional` embutidos; o `extends` resolve contra o
+`node_modules` da imagem.
 
 **`.release-please-manifest.json`** tem que estar sincronizado com o
 `package.json`. Se divergirem, o release-please calcula a próxima versão a partir
@@ -425,7 +469,18 @@ do repositório. O que **não** é opcional é o
 and approve pull requests") — sem ele o release-please não consegue abrir o
 Release PR.
 
-**#6 — ruleset na `main`:**
+**#6 — ruleset na `main`.** Antes do ruleset, ajuste as **settings do
+repositório** — são dois gates diferentes: o ruleset diz o que é *aceito*, as
+settings dizem quais *botões existem* na tela de merge.
+
+```bash
+gh api -X PATCH repos/acme/loja-web \
+  -F allow_rebase_merge=true -F allow_squash_merge=false -F allow_merge_commit=false
+```
+
+⚠️ **A ordem importa.** Habilite o rebase **antes** de restringir o ruleset a
+`["rebase"]`. Invertendo, existe uma janela em que nenhum método de merge é
+permitido e todo PR do repositório fica travado.
 
 ```bash
 gh api -X POST repos/acme/loja-web/rulesets --input - <<'JSON'
@@ -444,7 +499,7 @@ gh api -X POST repos/acme/loja-web/rulesets --input - <<'JSON'
         "require_code_owner_review": false,
         "require_last_push_approval": false,
         "required_review_thread_resolution": false,
-        "allowed_merge_methods": ["squash"]
+        "allowed_merge_methods": ["rebase"]
     } }
   ]
 }
@@ -458,23 +513,58 @@ Três escolhas que merecem justificativa:
   bloqueia o que importa (produção) em vez de bloquear a integração. Se o time
   quiser review obrigatório de código, suba para `1` — mas saiba que o Release PR
   também vai passar a exigir aprovação.
-- **`allowed_merge_methods: ["squash"]`.** Squash-only torna previsível a regra
-  que mais confunde os devs: o **título do PR** vira a mensagem do commit, e é
-  ela que o release-please lê. Ver
+- **`allowed_merge_methods: ["rebase"]`.** Três decisões numa linha:
+
+  **Rebase entra** porque é o que os projetos da org já usam, e porque o
+  release-please o suporta: ele lê a **mensagem de cada commit** do histórico da
+  branch alvo (`mergeCommitIterator` → `mergeCommitsGraphQL` → `history()`),
+  nunca o título do PR. O título só conta sob squash porque o GitHub o
+  transforma na mensagem do commit único — é consequência, não requisito. O
+  próprio código trata rebase explicitamente: o guard `mergeCommitCount[oid] === 1`
+  em `src/github.ts` existe para atribuir arquivos por commit em PRs
+  rebase-merged.
+
+  **Merge commit fica fora** porque duplica tudo: o `history()` percorre os dois
+  pais do merge commit e o corpo default do GitHub carrega o título do PR, então
+  as duas mensagens parseiam e a mudança é contada duas vezes. É *won't fix*
+  upstream ([issue #2476](https://github.com/googleapis/release-please/issues/2476)),
+  e este repositório tem o sintoma gravado em `CHANGELOG.md` — duas entradas
+  idênticas para um único fix. Ver
+  [DOC 3 #17](./armadilhas.md#17-o-changelog-tem-a-mesma-mudança-duas-vezes).
+
+  **Squash fica fora** por simetria pedagógica: com dois métodos habilitados, a
+  regra do dev passaria a depender de qual botão ele apertou. Um método só = uma
+  regra só ("toda mensagem de commit é Conventional Commit"). Ver
   [tutorial-devs.md §3](./tutorial-devs.md#3--a-regra-que-mais-gera-confusão).
 - **`bypass_actors: []`.** Nenhum bypass — inclusive para admins. Um bypass de
   admin torna o ruleset decorativo.
 
+> **`non_fast_forward` + "rebase and merge" não são contraditórios,** apesar dos
+> nomes. A regra `non_fast_forward` bloqueia **force-push** na `main`; o "rebase
+> and merge" é uma operação server-side do GitHub, que avança a `main` de forma
+> fast-forward com commits novos. A regra continua no payload e continua
+> necessária.
+
 **Por que não exigir status check obrigatório.** É tentador adicionar
-`required_status_checks` com `Lint & Build`. Não faça: PRs criados com o
-`GITHUB_TOKEN` **não disparam workflows** (proteção do GitHub contra loops de
-CI). O Release PR nunca receberia o check e ficaria permanentemente immergeável —
-o pipeline travaria no primeiro release.
+`required_status_checks` com `Lint & Build` e `Conventional Commits`. Não faça:
+PRs criados com o `GITHUB_TOKEN` **não disparam workflows** (proteção do GitHub
+contra loops de CI). O Release PR nunca receberia os checks e ficaria
+permanentemente immergeável — o pipeline travaria no primeiro release.
+
+Isso vale igualmente para o job `commits`, e o trade-off precisa ser dito em voz
+alta: **a validação de commits é mais fraca do que a rede de segurança que o
+squash tinha.** Sob squash, o dev relia o título na tela de merge — humano, mas
+bloqueante. Aqui o check fica vermelho com annotations nomeando os commits
+inválidos, e quem trava é o **reviewer**. O custo de deixar passar é conhecido e
+limitado: um commit invisível para o versionamento, corrigível com um commit
+vazio no PR seguinte.
 
 Alternativa, se o check obrigatório for requisito: passe um PAT ou token de
 GitHub App no input `token:` do `release-please-action`. PR criado por uma
 identidade que não é o `GITHUB_TOKEN` dispara workflows normalmente, e aí o
-status check volta a ser viável. Custo: mais um secret para rotacionar.
+status check volta a ser viável — para `Lint & Build` e para
+`Conventional Commits`. Custo: mais um secret para rotacionar. Não faz parte
+desta configuração; fica registrado como upgrade.
 
 ### B.3 Configuração na Vercel
 
@@ -568,10 +658,14 @@ cd ~/projetos/loja-web
    `prevent_self_review: true`. Avisa se existir um `production` minúsculo.
 5. **Grava o `VERCEL_TOKEN`** — somente com `--with-token`, lido por `read -rs`.
 6. **Ajusta as permissões de Actions** (`can_approve_pull_request_reviews`).
-7. **Cria o ruleset** da `main` — apenas se ainda não existir um com o mesmo nome.
-8. **Verifica** o custom environment `dev` na Vercel (não cria: só existe na UI).
-9. **Escreve os 5 arquivos**, substituindo os placeholders.
-10. **Imprime as pendências manuais.**
+7. **Ajusta as settings de merge** do repositório: rebase ON, squash e merge
+   commit OFF. Roda **antes** do ruleset, de propósito.
+8. **Cria o ruleset** da `main` — apenas se ainda não existir um com o mesmo
+   nome. Se já existir, não altera, mas **lê** o `allowed_merge_methods` e avisa
+   quando não for `["rebase"]`.
+9. **Verifica** o custom environment `dev` na Vercel (não cria: só existe na UI).
+10. **Escreve os 6 arquivos**, substituindo os placeholders.
+11. **Imprime as pendências manuais.**
 
 **Flags:**
 
@@ -598,8 +692,29 @@ cd ~/projetos/loja-web
 
 ## 6. Parte D — verificação de aceite
 
-Sete testes. Rode **todos** no primeiro projeto; nos seguintes, os testes 4–6 são
-suficientes se nada mudou no workflow central.
+Nove testes, mais uma checagem de gates por API. Rode **todos** no primeiro
+projeto; nos seguintes, os testes 4–6 são suficientes se nada mudou no workflow
+central.
+
+### Teste 0 — os gates de merge estão como devem
+
+Rode **antes** de qualquer outro: se o rebase não estiver habilitado, os testes
+2, 4 e 5 falham por um motivo que não é o que eles medem.
+
+```bash
+REPO=acme/loja-web
+
+gh api "repos/$REPO" --jq '{allow_rebase_merge, allow_squash_merge, allow_merge_commit}'
+# esperado: true, false, false
+
+gh api "repos/$REPO/rulesets" --jq '.[] | select(.name=="main-protected") | .id' \
+  | xargs -I{} gh api "repos/$REPO/rulesets/{}" \
+      --jq '.rules[] | select(.type=="pull_request") | .parameters.allowed_merge_methods'
+# esperado: ["rebase"]
+```
+
+São dois gates independentes: as settings do repositório dizem quais botões
+existem, o ruleset diz o que é aceito. Os dois precisam concordar.
 
 ### Teste 1 — PR gera Preview e o check passa
 
@@ -612,8 +727,8 @@ gh pr create --fill
 gh pr checks --watch
 ```
 
-**Esperado:** check `Lint & Build` com ✓, e um comentário/status do bot da Vercel
-com a URL do Preview.
+**Esperado:** checks `Lint & Build` e `Conventional Commits` com ✓, e um
+comentário/status do bot da Vercel com a URL do Preview.
 
 **Se falhar:** sem check → o `ci.yml` não está na `main` ainda (workflows de PR
 são lidos da branch do PR, mas o `on:` precisa existir); `workflow was not found`
@@ -623,7 +738,7 @@ são lidos da branch do PR, mas o `on:` precisa existir); `workflow was not foun
 ### Teste 2 — push na `main` **não** cria deployment de produção
 
 ```bash
-gh pr merge --squash --delete-branch
+gh pr merge --rebase --delete-branch
 sleep 30
 vercel ls --prod | head -5
 ```
@@ -651,46 +766,84 @@ vercel ls --environment=dev | head -5
 Com `The specified target is not valid`: falta o custom environment na Vercel
 ([B.3](#b3-configuração-na-vercel)).
 
-### Teste 4 — commit `feat:` faz nascer o Release PR
+### Teste 4 — o rebase preserva os commits e agrega a versão
+
+O teste mais importante do modelo rebase: dois commits de tipos diferentes num
+PR só.
 
 ```bash
 git switch -c feat/aceite-4
-# ... alguma mudança real ...
-git commit -am "feat: adiciona teste de aceite"
+git commit --allow-empty -m "feat: primeiro"
+git commit --allow-empty -m "fix: segundo"
 git push -u origin feat/aceite-4
-gh pr create --title "feat: adiciona teste de aceite" --fill
-gh pr merge --squash --delete-branch
+gh pr create --title "feat: aceite rebase" --fill
+gh pr merge --rebase --delete-branch
+
+git switch main && git pull
+git log --oneline -2      # DOIS commits distintos, com as mensagens originais
+
 sleep 60
 gh pr list --search "chore(main): release"
 ```
 
-**Esperado:** um PR aberto pelo `github-actions[bot]` chamado
+**Esperado:** **um** PR aberto pelo `github-actions[bot]` chamado
 `chore(main): release X.Y.0`, com `CHANGELOG.md`, `package.json` e
-`.release-please-manifest.json` alterados.
+`.release-please-manifest.json` alterados. Dentro do CHANGELOG proposto:
+
+- bump **minor** — a maior entre `feat:` e `fix:`, agregada num número só;
+- **duas linhas**: `primeiro` em *Features* e `segundo` em *Bug Fixes*.
+
+As duas linhas são o comportamento novo. Sob squash haveria uma só, porque só o
+título do PR chegava à `main`. Se o CHANGELOG trouxer uma linha só, o merge não
+foi rebase — recheque o [Teste 0](#teste-0--os-gates-de-merge-estão-como-devem).
 
 **Se falhar:**
-- **nenhum PR** e o log diz `No user facing commits found` → o título do PR não
-  era Conventional Commit, ou o tipo não está visível no `changelog-sections`
+- **nenhum PR** e o log diz `No user facing commits found` → nenhum commit do
+  intervalo era Conventional Commit, ou os tipos presentes não estão visíveis no
+  `changelog-sections`. Varra o intervalo inteiro, não o último commit
   ([DOC 3 #2](./armadilhas.md#2-no-user-facing-commits-found)).
+- **cada mudança aparece duas vezes** no CHANGELOG → o merge foi merge commit,
+  não rebase ([DOC 3 #17](./armadilhas.md#17-o-changelog-tem-a-mesma-mudança-duas-vezes)).
 - **nenhum PR** e o log diz `GitHub Actions is not permitted to create or approve
   pull requests` → item 5 de [B.2](#b2-configuração-no-github).
-- **erro 403** → falta o bloco `permissions:` no caller ([B.1](#b1-cinco-arquivos-no-repositório)).
+- **erro 403** → falta o bloco `permissions:` no caller ([B.1](#b1-seis-arquivos-no-repositório)).
 
 ### Teste 5 — merge do Release PR cria a tag e o job de produção pausa
 
+É o único ponto onde o rebase poderia falhar, e o que valida a inferência sobre
+`merge_commit_sha`: o release-please detecta o Release PR mergeado por label +
+título + branch, e taguea o `pull.merge_commit_sha` — que sob rebase é o commit
+para o qual a base foi atualizada.
+
 ```bash
-gh pr merge <numero-do-release-pr> --squash
-sleep 60
+gh pr merge <numero-do-release-pr> --rebase
+sleep 90
 git fetch --tags && git tag --sort=-creatordate | head -3
 gh run list --limit 1
+
+TAG=$(git tag --sort=-creatordate | head -1)
+git fetch origin main
+test "$(git rev-parse "$TAG")" = "$(git rev-parse origin/main)" \
+  && echo "tag no commit certo"
+
+gh pr view <numero-do-release-pr> --json labels --jq '.labels[].name'
 ```
 
 **Esperado:**
 - tag no formato `vX.Y.0` — **sem prefixo de componente**. Se saiu
   `loja-web-v0.3.0`, o `include-component-in-tag` não está `false`
   ([DOC 3 #1](./armadilhas.md#1-a-tag-saiu-como-meu-projeto-v010));
+- a tag aponta para o **topo da `main`**. O Release PR tem um único commit, então
+  o rebase produz exatamente um commit novo e o SHA é inequívoco;
+- GitHub Release publicado com o corpo do CHANGELOG;
+- a label `autorelease: pending` **removida**, trocada por `autorelease: tagged`;
 - o job `Deploy to Vercel Production` em **`Waiting for review`**;
 - notificação de review pendente para o time configurado.
+
+**Se a label `autorelease: pending` ficar presa:** o próximo push aborta com
+`There are untagged, merged release PRs outstanding`. Remova a label à mão e
+dispare de novo com o label `release-please:force-run`
+([DOC 3 #9](./armadilhas.md#9-o-release-pr-ficou-immergeável)).
 
 **Se o job não pausou** e deployou direto: os required reviewers não estão no
 environment que o workflow usa — quase sempre é o caso `Production` vs
@@ -740,6 +893,55 @@ Este teste valida o caminho de rollback auditável descrito em
 
 **Se `deploy-production` também foi skipado:** a condição `if:` do job perdeu o
 `always()` — sem ele o skip de `release` propaga para o job dependente.
+
+### Teste 8 — o commitlint reprova um commit sem prefixo
+
+A rede de segurança que substitui a releitura do título na tela de merge.
+
+```bash
+git switch -c test/commitlint
+git commit --allow-empty -m "mensagem sem prefixo"
+git push -u origin test/commitlint
+gh pr create --title "chore: teste commitlint" --fill
+gh pr checks --watch
+```
+
+**Esperado:** o job `Conventional Commits` **vermelho**, com uma annotation
+nomeando o commit e a regra violada (`type-empty` / `subject-empty`). Note que o
+título do PR está correto e **não** salva o PR — é justamente o ponto.
+
+Vale também validar o tipo que não é padrão:
+
+```bash
+git commit --allow-empty -m "hotfix: teste do enum"
+git push
+```
+
+Esse tem que passar **verde**. Se ele reprovar com `type must be one of [...]`,
+o `commitlint.config.mjs` não está sendo lido — confira que o arquivo está na
+raiz do repositório do projeto (não no repo central), porque o `actions/checkout`
+do job traz o repo do caller.
+
+**Se o job falhar com erro de resolução de módulo**
+(`Cannot find module '@commitlint/config-conventional'`), o `extends` não
+resolveu dentro do container da action. O fallback é declarar as regras sem
+`extends` — auto-contido, sem resolução de módulo:
+
+```js
+export default {
+  rules: {
+    'type-enum': [2, 'always', [
+      'feat', 'fix', 'hotfix', 'chore', 'perf', 'revert',
+      'docs', 'style', 'refactor', 'test', 'build', 'ci',
+    ]],
+    'type-empty': [2, 'never'],
+    'subject-empty': [2, 'never'],
+    'header-max-length': [2, 'always', 100],
+  },
+};
+```
+
+**Limpeza:** `gh pr close --delete-branch` — este PR não deve ser mergeado.
 
 ---
 

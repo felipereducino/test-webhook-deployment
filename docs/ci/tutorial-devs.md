@@ -1,7 +1,7 @@
 # DOC 2 — Tutorial: trabalhando neste pipeline
 
 Para quem **desenvolve** no projeto. Você não precisa entender de CI para usar
-isso — precisa acertar o título dos seus PRs.
+isso — precisa acertar a mensagem dos seus commits.
 
 Se você vai *instalar* o pipeline em um projeto novo, leia a
 [implementação](./implementacao.md).
@@ -14,6 +14,7 @@ Se você vai *instalar* o pipeline em um projeto novo, leia a
 - [2. Conventional Commits — a tabela que decide a versão](#2-conventional-commits--a-tabela-que-decide-a-versão)
 - [3. 🚨 A regra que mais gera confusão](#3--a-regra-que-mais-gera-confusão)
 - [4. Fluxo normal, passo a passo](#4-fluxo-normal-passo-a-passo)
+  - [4.4 Higiene de commits — limpe antes de mergear](#44-higiene-de-commits--limpe-antes-de-mergear)
 - [5. Hotfix — o jeito certo e o jeito que quebra](#5-hotfix--o-jeito-certo-e-o-jeito-que-quebra)
 - [6. Rollback — duas ferramentas, critérios diferentes](#6-rollback--duas-ferramentas-critérios-diferentes)
 - [7. Deploy manual / re-deploy](#7-deploy-manual--re-deploy)
@@ -73,6 +74,23 @@ Chamadas antigas passam a lançar ValidationError.
 **Um PR com vários commits `feat:` e `fix:` gera uma única versão** — a maior
 entre elas. Cinco `feat:` seguidos viram um único minor, não cinco.
 
+**Mas o CHANGELOG recebe uma linha por commit.** Versão e CHANGELOG são duas
+contas diferentes, e é fácil confundi-las:
+
+| | Como é calculado |
+|---|---|
+| **a versão** | agregada: o maior bump entre todos os commits do intervalo |
+| **o CHANGELOG** | granular: **uma entrada para cada commit** com tipo visível |
+
+Cinco `feat:` num PR = um minor e **cinco linhas** em Features. É por isso que
+[§4.4](#44-higiene-de-commits--limpe-antes-de-mergear) existe.
+
+**`feat!:` e `BREAKING CHANGE:` precisam estar em um commit.** No título do PR
+são ignorados — o release-please nunca lê título de PR
+([§3](#3--a-regra-que-mais-gera-confusão)). Se o breaking change nasceu no meio
+do PR, use `git commit --amend` ou `git rebase -i` para colocá-lo na mensagem do
+commit certo antes de mergear.
+
 **`docs:` e amigos são invisíveis de propósito.** São mudanças reais no
 repositório, mas não mudam o que roda em produção, então não justificam versão
 nova. Se você quer que a mudança apareça no CHANGELOG, ela provavelmente é
@@ -82,17 +100,31 @@ nova. Se você quer que a mudança apareça no CHANGELOG, ela provavelmente é
 
 ## 3. 🚨 A regra que mais gera confusão
 
-> Com **squash merge**, o **título do PR** vira a mensagem do commit na `main` —
-> e é ela que o release-please lê. **O nome da branch é irrelevante.**
+> **Cada mensagem de commit conta.** O release-please percorre os commits que
+> entraram na `main` e lê a mensagem de **cada um**. O **título do PR** e o
+> **nome da branch** são irrelevantes.
 
-O que isso significa na prática:
+O merge aqui é **rebase**: os seus commits entram na `main` como estavam, um a
+um. Nada é colapsado, nada é reescrito, e não existe um "commit do merge" cuja
+mensagem venha do título do PR.
 
-| Branch | Título do PR | Resultado |
-|---|---|---|
-| `feat/novo-carrinho` | `Novo carrinho` | ❌ **nenhuma release** |
-| `feat/novo-carrinho` | `feat: novo carrinho` | ✅ minor |
-| `melhorias` | `fix: corrige total do carrinho` | ✅ patch |
-| `feat/x` | `feat: x` (mas commits internos sem prefixo) | ✅ minor — só o título conta |
+O que isso significa na prática — a tabela é **por commit**, não por PR:
+
+| Mensagem do commit | Resultado |
+|---|---|
+| `Novo carrinho` | ❌ **invisível** — nenhuma versão, nada no CHANGELOG |
+| `feat: novo carrinho` | ✅ minor + linha em Features |
+| `fix: corrige total do carrinho` | ✅ patch + linha em Bug Fixes |
+| `docs: atualiza README` | ⚪ nenhuma versão, mas conta como mudança válida |
+| `wip` / `ajustes` / `pr feedback` | ❌ invisível |
+
+E, por consequência:
+
+| Situação | Resultado |
+|---|---|
+| PR com título `feat: x`, commits sem prefixo | ❌ **nenhuma release** — o título não é lido |
+| PR com título `Melhorias`, commits `feat:` e `fix:` | ✅ minor, com as duas linhas no CHANGELOG |
+| PR com 3 `feat:` + 2 `wip` | ✅ minor, 3 linhas em Features; os `wip` somem |
 
 **Caso real deste pipeline:** uma branch chamada `feat/hello-world`, com o commit
 `hello world`, foi mergeada. A branch tinha `feat/` no nome, o autor esperava um
@@ -107,11 +139,14 @@ tipo, invisível.
 
 **Como não errar:**
 
-- Escreva o título do PR **já em formato Conventional Commit**. Se você usa
-  `gh pr create --fill`, o título vem do primeiro commit — então nomeie o commit
-  certo desde o início.
-- Antes de mergear, **releia o título** na tela de merge do GitHub. É a última
-  chance.
+- Escreva **toda** mensagem de commit em formato Conventional Commit, desde o
+  primeiro `git commit`. Não existe mais o conserto tardio de "arrumo no título
+  do PR na hora de mergear".
+- O check **`Conventional Commits`** roda em todo PR e aponta, com annotation, o
+  commit que não passou. Ele é o seu aviso — trate vermelho como bloqueio,
+  mesmo o GitHub não travando o botão de merge ([§8](#8-faq)).
+- Ainda dá para consertar **antes** do merge, e é barato:
+  `git rebase -i` / `git commit --amend` ([§4.4](#44-higiene-de-commits--limpe-antes-de-mergear)).
 - Se errou e já mergeou: não tente reescrever o histórico da `main`. Faça um
   commit vazio com o tipo correto, ou aguarde o próximo PR de verdade —
   o release-please acumula.
@@ -142,25 +177,76 @@ git commit -m "feat: adiciona filtro por categoria no catálogo"
 git push -u origin feat/filtro-categoria
 ```
 
-### 4.3 Abra o PR com o título certo
+### 4.3 Abra o PR
 
 ```bash
 gh pr create --title "feat: adiciona filtro por categoria no catálogo" --body "..."
 ```
 
-**O que acontece:** em ~1 min o check `Lint & Build` aparece; em ~2 min o bot da
-Vercel comenta a URL do **Preview**. Essa URL é uma instância completa da
-aplicação com o seu código — mande para quem vai revisar.
+O título é para os humanos — ele não entra em nenhuma conta de versão. Um título
+descritivo continua sendo boa prática; só não é ele que o release-please lê.
+
+**O que acontece:** em ~1 min aparecem os checks `Lint & Build` e
+`Conventional Commits`; em ~2 min o bot da Vercel comenta a URL do **Preview**.
+Essa URL é uma instância completa da aplicação com o seu código — mande para quem
+vai revisar.
 
 ```bash
 gh pr checks --watch
 ```
 
-### 4.4 Mergeie (squash)
+### 4.4 Higiene de commits — limpe antes de mergear
+
+Esta é a etapa que o rebase introduz, e não existe atalho: **o que estiver no seu
+histórico vai para o CHANGELOG**. Um `fix: corrige o commit anterior` documenta
+para o usuário final um bug que nunca chegou a existir na `main`.
+
+Antes de pedir o merge, olhe o que você está mandando:
 
 ```bash
-gh pr merge --squash --delete-branch
+git log --oneline main..HEAD --pretty=%s
 ```
+
+Três ferramentas, em ordem de frequência de uso:
+
+```bash
+# 1. errou a mensagem do último commit
+git commit --amend -m "feat: adiciona filtro por categoria no catálogo"
+
+# 2. correção de review que pertence a um commit anterior
+git commit --fixup <sha-do-commit-alvo>
+git rebase -i --autosquash main       # o --autosquash já ordena e marca os fixup
+
+# 3. faxina geral: reordenar, juntar, reescrever mensagens
+git rebase -i main
+```
+
+No editor do `rebase -i`, os verbos que resolvem quase tudo:
+
+| Verbo | Uso |
+|---|---|
+| `reword` | manter o commit, corrigir só a mensagem |
+| `squash` / `fixup` | juntar no commit de cima (`fixup` descarta a mensagem) |
+| `drop` | remover um commit que não deveria existir |
+
+Depois: `git push --force-with-lease` (nunca `--force` seco — o
+`--force-with-lease` aborta se alguém tiver pushado na sua branch nesse meio
+tempo).
+
+**Critério prático:** cada commit que sobrar tem que ser uma linha que você
+assinaria no CHANGELOG lido por outra pessoa. Se não for, junte ou remova.
+
+Reescrever a **sua branch** é seguro e esperado. Reescrever a **`main`** é
+proibido — o ruleset bloqueia force-push lá.
+
+### 4.5 Mergeie (rebase)
+
+```bash
+gh pr merge --rebase --delete-branch
+```
+
+Os seus commits entram na `main` **um a um**, com as mensagens que você
+escreveu. Não há colapso e não há commit de merge.
 
 **O que acontece na `main`:**
 
@@ -172,7 +258,7 @@ gh pr merge --squash --delete-branch
 
 Produção **não** mudou. Nada foi ao ar ainda.
 
-### 4.5 Olhe o `dev`
+### 4.6 Olhe o `dev`
 
 ```bash
 gh run list --limit 1
@@ -181,7 +267,7 @@ gh run view --web    # a URL do dev está no step summary
 
 Valide ali. É o último ambiente antes de produção.
 
-### 4.6 Quando for hora de publicar: mergeie o Release PR
+### 4.7 Quando for hora de publicar: mergeie o Release PR
 
 O Release PR fica aberto acumulando mudanças. Ele já traz `CHANGELOG.md`,
 `package.json` e `.release-please-manifest.json` atualizados — **não edite nada
@@ -190,8 +276,11 @@ nele à mão**.
 ```bash
 gh pr list --search "chore(main): release"
 gh pr view <numero>            # confira o CHANGELOG proposto
-gh pr merge <numero> --squash
+gh pr merge <numero> --rebase
 ```
+
+O Release PR tem **um único commit**, então o rebase produz exatamente um commit
+novo na `main` — é nele que a tag nasce, sem ambiguidade.
 
 **O que acontece:**
 
@@ -200,7 +289,7 @@ gh pr merge <numero> --squash
 3. o job `Deploy to Vercel Production` entra em **`Waiting for review`**;
 4. o time de reviewers recebe notificação.
 
-### 4.7 Um colega aprova
+### 4.8 Um colega aprova
 
 Actions → o run → `Review deployments` → marcar `Production` → **Approve and
 deploy**.
@@ -211,7 +300,7 @@ deploy**.
 Aprovado, o deploy roda em ~2–4 min e `https://loja.acme.com` passa a servir a
 `v0.3.0`. O *step summary* do run registra a tag, o commit e a URL do deployment.
 
-### 4.8 Confira
+### 4.9 Confira
 
 ```bash
 git fetch --tags
@@ -237,11 +326,11 @@ git push -u origin hotfix/chave-exposta
 
 gh pr create --title "hotfix: remove chave de API exposta no bundle" --fill
 gh pr checks --watch
-gh pr merge --squash --delete-branch
+gh pr merge --rebase --delete-branch
 
 # a diferença: mergeie o Release PR AGORA, sem esperar acumular
 gh pr list --search "chore(main): release"
-gh pr merge <numero> --squash
+gh pr merge <numero> --rebase
 
 # e chame alguém para aprovar imediatamente
 ```
@@ -390,9 +479,16 @@ vai passar por ele.
 
 Em ordem de frequência:
 
-1. **O título do PR não era Conventional Commit.** Confira a mensagem que foi
-   para a `main`: `git log -1 --pretty=%s`. Sem `feat:`/`fix:`/`chore:`, o
-   release-please ignora. Ver [§3](#3--a-regra-que-mais-gera-confusão).
+1. **Nenhum commit do intervalo era Conventional Commit.** Não basta olhar o
+   último: sob rebase todos os commits entram, e o release-please lê o intervalo
+   inteiro desde a última tag.
+
+   ```bash
+   git log --oneline "$(git describe --tags --abbrev=0)"..main --pretty=%s
+   ```
+
+   Se nenhuma linha começa com `feat:`/`fix:`/`chore:`/…, o release-please
+   ignora todas. Ver [§3](#3--a-regra-que-mais-gera-confusão).
 2. **O tipo não gera versão.** `docs:`, `style:`, `refactor:`, `test:`,
    `build:` e `ci:` são invisíveis de propósito. Ver [§2](#2-conventional-commits--a-tabela-que-decide-a-versão).
 3. **O Release PR já existia e foi só atualizado.** Não sai PR novo — o existente
@@ -453,13 +549,33 @@ decorativo.
 
 Chame alguém do time de reviewers.
 
-### "O check `Lint & Build` não aparece no Release PR"
+### "O check `Conventional Commits` está vermelho e o merge não travou"
 
-Correto e esperado. PRs criados pelo `GITHUB_TOKEN` não disparam workflows —
-proteção do GitHub contra loops de CI. É por isso que o projeto não tem status
-check obrigatório: o Release PR ficaria immergeável para sempre.
+É esperado, e não é permissão para mergear.
 
-O código do Release PR já foi validado quando cada PR de feature passou.
+O check **não é obrigatório** por uma razão técnica: PRs criados pelo
+`GITHUB_TOKEN` não disparam workflows, então o Release PR nunca receberia o check
+e ficaria immergeável para sempre. Tornar o check obrigatório travaria o
+pipeline no primeiro release.
+
+Então quem trava é **o reviewer**, não o GitHub. Mergear com esse check vermelho
+significa mandar para a `main` um commit que não vai virar nem versão nem linha
+de CHANGELOG — e a `main` não se reescreve depois.
+
+Abra as annotations do check: elas nomeiam o commit e a regra que ele violou.
+Conserte com `git rebase -i` ([§4.4](#44-higiene-de-commits--limpe-antes-de-mergear))
+e dê `git push --force-with-lease`.
+
+### "Os checks não aparecem no Release PR"
+
+Correto e esperado, e vale para `Lint & Build` e `Conventional Commits`. PRs
+criados pelo `GITHUB_TOKEN` não disparam workflows — proteção do GitHub contra
+loops de CI. É por isso que o projeto não tem status check obrigatório: o Release
+PR ficaria immergeável para sempre.
+
+O código do Release PR já foi validado quando cada PR de feature passou, e o
+único commit dele (`chore(main): release X.Y.Z`) é gerado pelo release-please
+já em formato Conventional Commit.
 
 ### "Posso ter duas releases ao mesmo tempo?"
 
@@ -492,7 +608,7 @@ Ou pelo GitHub: Code → o painel **Environments** na barra lateral direita.
 | **promotion** | Ato de levar uma versão já construída para produção. Aqui: mergear o Release PR + aprovar o deploy. |
 | **gate** | Ponto onde a automação para e espera um humano. Neste pipeline há exatamente um: o required reviewer do environment `Production`. |
 | **`workflow_dispatch`** | Disparo manual de um workflow pela UI ou CLI, aceitando parâmetros — usado para re-deploy e rollback. |
-| **squash merge** | Estratégia de merge que colapsa o PR em um único commit, cujo título é o do PR. É a única habilitada — e o motivo de [§3](#3--a-regra-que-mais-gera-confusão) existir. |
+| **rebase merge** | Estratégia de merge que reaplica os commits do PR sobre a `main`, preservando cada um. É a **única habilitada** — e o motivo de [§3](#3--a-regra-que-mais-gera-confusão) e [§4.4](#44-higiene-de-commits--limpe-antes-de-mergear) existirem. *Squash* está desabilitado para o dev ter uma regra só; *merge commit* está desabilitado porque duplica cada mudança no CHANGELOG ([armadilhas #17](./armadilhas.md#17-o-changelog-tem-a-mesma-mudança-duas-vezes)). |
 
 ---
 

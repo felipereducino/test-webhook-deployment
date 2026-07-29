@@ -3,6 +3,10 @@
 #
 #  Stub. Toda a lógica vive em acme/ci-workflows. Aqui só mudam os 3 inputs
 #  do bloco `with:` — os placeholders XXXX abaixo. Ver implementacao.md §B.1.
+#
+#  Exige um `commitlint.config.mjs` na raiz DESTE repositório: o job `commits`
+#  do workflow central dá checkout no repo do caller, então a lista de tipos é
+#  lida daqui. Sem ele, `hotfix:` é rejeitado no PR. Ver implementacao.md §B.1.
 # ─────────────────────────────────────────────────────────────────────────────
 name: CI
 

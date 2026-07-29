@@ -4,9 +4,9 @@ Catálogo de tudo que quebrou enquanto este pipeline era construído. Cada item 
 o **comando que prova o diagnóstico** — porque a maioria desses erros tem sintoma
 enganoso, e adivinhar custa horas.
 
-**Parte I** (#1–#13) são armadilhas **vividas na validação** do pipeline: cada uma
-aponta para o commit, a saída de comando ou o trecho de código-fonte que a
-comprovou. **Parte II** são armadilhas **introduzidas pela centralização** em
+**Parte I** (#1–#13, #17–#18) são armadilhas **vividas na validação** do
+pipeline: cada uma aponta para o commit, a saída de comando ou o trecho de
+código-fonte que a comprovou. **Parte II** são armadilhas **introduzidas pela centralização** em
 reusable workflow — deduzidas da documentação do GitHub, ainda não exercitadas em
 produção, e marcadas como tal.
 
@@ -31,6 +31,8 @@ produção, e marcadas como tal.
 | [11](#11-não-consigo-limitar-o-token-da-vercel-a-um-projeto) | Não consigo limitar o token da Vercel a um projeto |
 | [12](#12-deploy-hook-parou-de-responder-depois-de-muitos-disparos) | Deploy Hook parou de responder |
 | [13](#13-secrets-inherit-não-transporta-environment-secrets) | `secrets: inherit` não transporta environment secrets |
+| [17](#17-o-changelog-tem-a-mesma-mudança-duas-vezes) | O CHANGELOG tem a mesma mudança duas vezes |
+| [18](#18-mergeei-com-rebase-e-o-changelog-ficou-cheio-de-commit-intermediário) | Mergeei com rebase e o CHANGELOG ficou cheio de commit intermediário |
 
 **Parte II — introduzidas pela centralização**
 
@@ -113,18 +115,21 @@ No código do release-please, a decisão vem da checagem de changelog vazio na
 estratégia base (`src/strategies/base.ts`, por volta da linha 331 na v17): se o
 corpo do changelog é vazio, o release é pulado com essa mensagem.
 
-**Prova do diagnóstico.**
+**Prova do diagnóstico.** Sob rebase, **todos** os commits do intervalo entram na
+`main` e todos são lidos — então varra o intervalo inteiro, não o último commit.
+`git log -1` responde a pergunta errada:
 
 ```bash
-# o que realmente entrou na main desde a última tag
+# o que realmente entrou na main desde a última tag — TODAS as mensagens
 git log --oneline "$(git describe --tags --abbrev=0)"..main --pretty=%s
 
 # os tipos visíveis na configuração
 jq -r '.["changelog-sections"][] | select(.hidden != true) | .type' release-please-config.json
 ```
 
-Se nenhuma mensagem começa com um dos tipos listados, o comportamento está
-correto — o problema é a mensagem.
+Se **nenhuma** das mensagens começa com um dos tipos listados, o comportamento
+está correto — o problema é a mensagem. Basta **uma** com tipo visível para
+nascer release.
 
 **Correção.** Um commit com tipo visível. Se a release precisa sair agora e não
 há mudança de código pendente:
@@ -133,9 +138,19 @@ há mudança de código pendente:
 git commit --allow-empty -m "fix: publica correção do carrinho"
 ```
 
+**Prevenção.** É o job `commits` do pipeline: o
+`wagoid/commitlint-github-action` valida cada commit do PR e reprova antes do
+merge. Ver
+[implementacao.md B.1](./implementacao.md#b1-seis-arquivos-no-repositório).
+
 **Evidência.** Commit `ec84883` (`hello world`, branch `feat/hello-world`,
 mergeado em `cdff55e`): o `feat/` estava no **nome da branch**, não na mensagem.
-Nenhuma release nasceu. Ver
+Nenhuma release nasceu.
+
+Esse caso é **da era squash** deste repositório, quando o PR virava um commit só
+e olhar o último commit bastava para diagnosticar. O mecanismo continua idêntico
+— mensagem sem tipo é invisível —, mas o diagnóstico mudou de escopo: hoje são N
+commits a conferir, e é por isso que o comando acima varre o intervalo. Ver
 [tutorial-devs.md §3](./tutorial-devs.md#3--a-regra-que-mais-gera-confusão).
 
 ---
@@ -598,6 +613,140 @@ secret de **repositório**.
 
 ---
 
+## 17. O CHANGELOG tem a mesma mudança duas vezes
+
+**Sintoma.** Uma única correção aparece **duas vezes** na mesma seção do
+CHANGELOG, com o mesmo texto e SHAs diferentes:
+
+```markdown
+### Bug Fixes
+
+* fixing ci for dev environment ([32f8ebb](...))
+* fixing ci for dev environment ([f53bf27](...))
+```
+
+E a versão pode ter sido bumpada a mais do que devia, porque a mudança foi
+contada duas vezes.
+
+**Causa.** O PR foi mergeado com **merge commit**, e o release-please conta os
+dois lados dele:
+
+1. o `mergeCommitsGraphQL` percorre o histórico da branch alvo com o
+   `history()` do GraphQL, que **atravessa os dois pais** do merge commit — o
+   commit original da branch entra na contagem;
+2. o corpo default que o GitHub gera para o merge commit carrega o **título do
+   PR** (`Merge pull request #N from ...` no assunto, o título do PR no corpo).
+   Se o título é Conventional Commit, a mensagem do merge commit **também**
+   parseia.
+
+Resultado: duas mensagens válidas para uma mudança só.
+
+**Prova do diagnóstico.**
+
+```bash
+# o commit duplicado tem DOIS pais? então é merge commit
+git log -1 --format='%h %p %s' <sha>
+# → 32f8ebb cdff55e f53bf27 Merge pull request #4 from ...
+#            ^^^^^^^^^^^^^^^ dois pais
+
+# e o corpo carrega o título do PR, que parseia como Conventional Commit
+git log -1 --format='%B' <sha>
+# → Merge pull request #4 from felipereducino/fix/ci-dev-environment
+# →
+# → fix: fixing ci for dev environment
+```
+
+**Correção.** Não é configurável no release-please — é *won't fix* upstream. A
+[issue #2476](https://github.com/googleapis/release-please/issues/2476) pediu
+exatamente esse tratamento e foi fechada por `chingor13`: *"We recommend using
+squash-merge and do not have current plans to attempt to handle merge commits"*.
+
+A correção é no gate de merge: **não permita merge commit**. Nos dois níveis,
+porque são gates independentes:
+
+```bash
+# settings do repositório: quais botões existem
+gh api -X PATCH "repos/$REPO" \
+  -F allow_rebase_merge=true -F allow_squash_merge=false -F allow_merge_commit=false
+
+# ruleset: o que é aceito
+# → "allowed_merge_methods": ["rebase"]
+```
+
+Ver [implementacao.md B.2](./implementacao.md#b2-configuração-no-github) → item
+#6, e o [Teste 0](./implementacao.md#teste-0--os-gates-de-merge-estão-como-devem).
+
+**Se o histórico já está sujo:** não reescreva a `main`. As entradas duplicadas
+são cosméticas no CHANGELOG já publicado; edite o texto no **próximo Release
+PR** se incomodar, e siga.
+
+**Evidência.** Neste repositório: `CHANGELOG.md` da `v0.1.1` traz duas entradas
+idênticas para `fixing ci for dev environment` — `32f8ebb` (o merge commit do PR
+#4) e `f53bf27` (o commit da branch). Os PRs #1–#5 foram mergeados com merge
+commit, antes de o ruleset existir.
+
+---
+
+## 18. Mergeei com rebase e o CHANGELOG ficou cheio de commit intermediário
+
+**Sintoma.** Depois de mergear um PR com rebase, o CHANGELOG proposto traz
+linhas que não deveriam existir para o usuário final:
+
+```markdown
+### Bug Fixes
+
+* corrige o commit anterior (...)
+* ajusta lint depois do review (...)
+* corrige typo (...)
+```
+
+Um bug que nunca chegou a existir na `main` está documentado como se tivesse
+existido.
+
+**Causa.** **Não é bug — é o comportamento correto sob rebase.** O rebase
+preserva cada commit do PR, e o release-please gera **uma entrada de CHANGELOG
+por commit** com tipo visível. Sob squash havia uma linha por PR porque havia um
+commit por PR; a granularidade mudou junto com a estratégia de merge.
+
+O que mudou não é o release-please: é **onde mora a disciplina**. Sai "acerte o
+título do PR", entra "acerte cada mensagem de commit — e não deixe ruído no
+histórico".
+
+**Prova do diagnóstico.**
+
+```bash
+# o que o release-please vai ler deste PR
+git log --oneline main..HEAD --pretty=%s
+```
+
+Se a lista tem mensagens que você não assinaria num CHANGELOG lido por outra
+pessoa, o problema está aí — e ainda dá tempo.
+
+**Correção.** Limpar a branch **antes** do merge:
+
+```bash
+git commit --fixup <sha-do-commit-alvo>   # marca a correção
+git rebase -i --autosquash main           # ordena e aplica os fixup
+git push --force-with-lease
+```
+
+Ou `git rebase -i main` direto, usando `reword` para corrigir mensagens,
+`fixup`/`squash` para juntar e `drop` para remover. Receita completa em
+[tutorial-devs.md §4.4](./tutorial-devs.md#44-higiene-de-commits--limpe-antes-de-mergear).
+
+Reescrever a **sua branch** é seguro; a `main` é protegida por `non_fast_forward`
+e não aceita force-push.
+
+**⚠️ `BEGIN_COMMIT_OVERRIDE` não resolve isso.** É o reflexo natural — usar o
+override no corpo de um commit para ditar o que vai ao CHANGELOG. Sob rebase ele
+é aplicado **uma vez por commit**, não uma vez por PR: você não consolida N
+commits numa entrada, só troca o texto de cada uma. A
+[issue #2355](https://github.com/googleapis/release-please/issues/2355) trata
+disso e também está sem plano de correção. Este pipeline **não** usa o override —
+a nota existe para ninguém o adotar depois achando que resolve.
+
+---
+
 # Parte II — introduzidas pela centralização
 
 > Estas três **não foram exercitadas** na validação, que rodou com o workflow
@@ -754,3 +903,5 @@ run verde. Não é um item para confiar na documentação: é um item para testa
 | 12 | limite documentado da Vercel | 60 disparos de Deploy Hook por hora por projeto |
 | 13 | doc do GitHub | `secrets: inherit` cobre repo/org; `on.workflow_call` não aceita `environment` |
 | 14–16 | doc do GitHub + issue | `actions/runner#1490` (fechada como *not planned*); regras de permissão em `workflow_call` — **não exercitadas na validação** |
+| 17 | histórico git + issue | `CHANGELOG.md` da `v0.1.1`: duas entradas para `fixing ci for dev environment` (`32f8ebb` merge commit, `f53bf27` commit da branch); `git log -1 --format='%B' 32f8ebb` mostra o título do PR no corpo; [release-please#2476](https://github.com/googleapis/release-please/issues/2476) fechada como *won't fix* |
+| 18 | fonte do release-please + issue | `release-please/src/github.ts`: `mergeCommitsGraphQL` percorre `history()` commit a commit e usa `graphCommit.message`; guard `mergeCommitCount[oid] === 1` para PRs rebase-merged; [release-please#2355](https://github.com/googleapis/release-please/issues/2355) (`BEGIN_COMMIT_OVERRIDE` por commit) |

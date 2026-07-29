@@ -272,7 +272,29 @@ else
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 7. Ruleset da main
+# 7. Settings de merge do repositório
+# ═════════════════════════════════════════════════════════════════════════════
+step "Settings de merge do repositório"
+
+# As settings do repo e o ruleset são gates DIFERENTES: as settings dizem quais
+# botões existem na tela de merge, o ruleset diz o que é aceito. Os dois
+# precisam concordar em rebase-only.
+#
+# A ordem importa: habilitar o rebase ANTES de o ruleset restringir a
+# ["rebase"]. Invertendo, existe uma janela em que nenhum método de merge é
+# permitido e todo PR do repositório fica travado.
+if run gh api -X PATCH "repos/$REPO" \
+      -F allow_rebase_merge=true \
+      -F allow_squash_merge=false \
+      -F allow_merge_commit=false; then
+  (( DRY_RUN )) || ok "merge rebase-only (squash e merge commit desabilitados)"
+else
+  warn "falha ao ajustar as settings de merge"
+  manual "Settings → General → Pull Requests: deixar apenas 'Allow rebase merging' marcado. Merge commit duplica cada mudança no CHANGELOG (armadilhas.md #17)."
+fi
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 8. Ruleset da main
 # ═════════════════════════════════════════════════════════════════════════════
 step "Ruleset da main"
 
@@ -280,11 +302,32 @@ existing_ruleset="$(gh api "repos/$REPO/rulesets" -q ".[] | select(.name==\"$RUL
 
 if [[ -n "$existing_ruleset" ]]; then
   skip "ruleset '$RULESET_NAME' já existe (id $existing_ruleset) — não será alterado"
+
+  # Não mutar um ruleset pré-existente é deliberado. Mas pular sem OLHAR o
+  # conteúdo esconde o caso perigoso: um 'main-protected' legado com ["squash"]
+  # ou ["merge"] passaria batido, e merge commit duplica entradas do CHANGELOG
+  # (armadilhas.md #17). Então lê e avisa.
+  existing_methods="$(gh api "repos/$REPO/rulesets/$existing_ruleset" \
+    -q '[.rules[] | select(.type=="pull_request") | .parameters.allowed_merge_methods // empty] | first | @json' \
+    2>/dev/null || true)"
+
+  if [[ -z "$existing_methods" || "$existing_methods" == "null" ]]; then
+    warn "não consegui ler allowed_merge_methods do ruleset '$RULESET_NAME'"
+    manual "Conferir à mão o allowed_merge_methods do ruleset '$RULESET_NAME': gh api repos/$REPO/rulesets/$existing_ruleset --jq '.rules[] | select(.type==\"pull_request\") | .parameters.allowed_merge_methods'"
+  elif [[ "$existing_methods" == '["rebase"]' ]]; then
+    ok "allowed_merge_methods do ruleset existente = [\"rebase\"]"
+  else
+    warn "ruleset '$RULESET_NAME' tem allowed_merge_methods = $existing_methods (esperado: [\"rebase\"])"
+    manual "Ajustar o ruleset '$RULESET_NAME' para allowed_merge_methods: [\"rebase\"] (id $existing_ruleset). Com 'merge' habilitado o CHANGELOG ganha entradas duplicadas (armadilhas.md #17); com 'squash' o dev passa a ter duas regras conflitantes (tutorial-devs.md §3)."
+  fi
 else
   # required_approving_review_count: 0 — o PR é obrigatório, a aprovação não.
   # O gate de verdade é o required reviewer do environment Production.
-  # Nenhum status check obrigatório: PRs abertos pelo GITHUB_TOKEN não disparam
-  # workflows, então o Release PR nunca receberia o check. Ver armadilhas.md #9.
+  # Nenhum status check obrigatório ('Lint & Build' nem 'Conventional Commits'):
+  # PRs abertos pelo GITHUB_TOKEN não disparam workflows, então o Release PR
+  # nunca receberia os checks e ficaria immergeável. Ver armadilhas.md #9.
+  # non_fast_forward continua: bloqueia force-push na main. Não conflita com o
+  # "rebase and merge", que é operação server-side do GitHub.
   RULESET_PAYLOAD="$(jq -n --arg name "$RULESET_NAME" '{
     name: $name,
     target: "branch",
@@ -300,12 +343,12 @@ else
           require_code_owner_review: false,
           require_last_push_approval: false,
           required_review_thread_resolution: false,
-          allowed_merge_methods: ["squash"]
+          allowed_merge_methods: ["rebase"]
       } }
     ]
   }')"
   if run gh api -X POST "repos/$REPO/rulesets" --input - <<< "$RULESET_PAYLOAD"; then
-    (( DRY_RUN )) || ok "ruleset '$RULESET_NAME' criado (PR obrigatório, squash-only, sem bypass)"
+    (( DRY_RUN )) || ok "ruleset '$RULESET_NAME' criado (PR obrigatório, rebase-only, sem bypass)"
   else
     warn "falha ao criar o ruleset"
     manual "Criar manualmente o ruleset da main: PR obrigatório, bloquear deleção e force-push, sem bypass actors."
@@ -313,7 +356,7 @@ else
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 8. Custom environment `dev` na Vercel
+# 9. Custom environment `dev` na Vercel
 # ═════════════════════════════════════════════════════════════════════════════
 step "Custom environment 'dev' na Vercel"
 
@@ -328,7 +371,7 @@ else
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 9. Arquivos do repositório
+# 10. Arquivos do repositório
 # ═════════════════════════════════════════════════════════════════════════════
 step "Arquivos do repositório"
 
@@ -361,6 +404,11 @@ write_file ".github/workflows/ci.yml" "$CI_YML"
 write_file "vercel.json"                  "$(cat "$TEMPLATES_DIR/vercel.json")"
 write_file "release-please-config.json"   "$(cat "$TEMPLATES_DIR/release-please-config.json")"
 
+# O job `commits` do workflow central dá checkout no repo do CALLER, então este
+# arquivo precisa existir aqui. O type-enum dele e o changelog-sections do
+# release-please-config.json são duas listas que têm que ficar sincronizadas.
+write_file "commitlint.config.mjs"        "$(cat "$TEMPLATES_DIR/commitlint.config.mjs")"
+
 # O manifest tem que bater com package.json/version.
 PKG_VERSION="$(jq -r '.version // "0.0.0"' package.json 2>/dev/null || echo "0.0.0")"
 skip "package.json/version = $PKG_VERSION → é o valor que vai no manifest"
@@ -392,11 +440,11 @@ if [[ "$NODE_VERSION" != "24" ]]; then
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 10. Pendências manuais
+# 11. Pendências manuais
 # ═════════════════════════════════════════════════════════════════════════════
 manual "Conferir na Vercel: Production Branch = 'main' e 'Auto-assign Custom Production Domains' = ON. São as duas coisas que fazem o --prod ir realmente ao ar."
 manual "Revisar o diff, commitar com 'chore: adiciona pipeline de CI' e abrir PR."
-manual "Rodar a verificação de aceite: docs/ci/implementacao.md §6 (7 testes)."
+manual "Rodar a verificação de aceite: docs/ci/implementacao.md §6 (testes 0–8)."
 
 printf '\n%s─── Pendências manuais ───%s\n' "$C_BOLD" "$C_RESET"
 i=1
