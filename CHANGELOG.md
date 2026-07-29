@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/felipereducino/test-webhook-deployment/compare/v0.2.1...v0.3.0) (2026-07-29)
+
+
+### Features
+
+* improving ci workflows to allow rebase merges ([cea855c](https://github.com/felipereducino/test-webhook-deployment/commit/cea855c1f9e4eb1b1736014d42a2041b340d131c))
+
 ## [0.2.1](https://github.com/felipereducino/test-webhook-deployment/compare/v0.2.0...v0.2.1) (2026-07-27)
 
 
