@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/felipereducino/test-webhook-deployment/compare/v0.4.0...v0.4.1) (2026-07-29)
+
+
+### Miscellaneous Chores
+
+* adiciona script de typecheck ([46b41cd](https://github.com/felipereducino/test-webhook-deployment/commit/46b41cd375c7acdb4d9da29932740ec8ef824380))
+
 ## [0.4.0](https://github.com/felipereducino/test-webhook-deployment/compare/v0.3.0...v0.4.0) (2026-07-29)
 
 
